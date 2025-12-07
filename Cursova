@@ -1,0 +1,449 @@
+import tkinter as tk
+from tkinter import ttk, messagebox
+import sqlite3
+from datetime import datetime
+import calendar
+import os
+
+# ====================================================================
+# 1. КЛАС DATABASE
+# ====================================================================
+class Database:
+    def __init__(self, db_name="tasks.db"):
+        self.conn = sqlite3.connect(db_name)
+        self.cursor = self.conn.cursor()
+        self.create_table()
+        self.update_schema_if_needed() 
+
+    def create_table(self):
+        self.cursor.execute("""
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY,
+                title TEXT NOT NULL,
+                deadline TEXT,
+                time_due TEXT,
+                executor TEXT,
+                administrator TEXT,
+                status TEXT
+            )
+        """)
+        self.conn.commit()
+    
+    def update_schema_if_needed(self):
+        try:
+            self.cursor.execute("PRAGMA table_info(tasks)")
+            columns = [col[1] for col in self.cursor.fetchall()]
+            if 'time_due' not in columns:
+                self.cursor.execute("ALTER TABLE tasks ADD COLUMN time_due TEXT")
+                self.conn.commit()
+        except sqlite3.OperationalError:
+            pass 
+
+    def insert_task(self, title, deadline, time_due, executor, administrator):
+        status = "Нове"
+        self.cursor.execute("INSERT INTO tasks (title, deadline, time_due, executor, administrator, status) VALUES (?, ?, ?, ?, ?, ?)",
+                            (title, deadline, time_due, executor, administrator, status))
+        self.conn.commit()
+
+    def fetch_tasks(self):
+        self.cursor.execute("SELECT * FROM tasks ORDER BY deadline ASC, time_due ASC")
+        return self.cursor.fetchall()
+
+    def delete_task(self, task_id):
+        self.cursor.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+        self.conn.commit()
+        
+    def update_task(self, task_id, title, deadline, time_due, executor, administrator, status):
+        self.cursor.execute("""
+            UPDATE tasks SET title=?, deadline=?, time_due=?, executor=?, administrator=?, status=?
+            WHERE id=?
+        """, (title, deadline, time_due, executor, administrator, status, task_id))
+        self.conn.commit()
+
+    def close(self):
+        self.conn.close()
+
+# --------------------------------------------------------------------
+
+# ====================================================================
+# 2. КЛАС AddTaskWindow
+# ====================================================================
+class AddTaskWindow(tk.Toplevel):
+    def __init__(self, master, db_instance, parent_app):
+        super().__init__(master)
+        self.db = db_instance
+        self.parent_app = parent_app
+        self.title("➕ Додати Нове Завдання")
+        self.geometry("450x380")
+        self.resizable(False, False)
+        self.grab_set()
+        self.setup_widgets()
+        
+    def setup_widgets(self):
+        frame = ttk.Frame(self, padding="15")
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        self.entries = {}
+        row_counter = 0
+
+        input_fields = {
+            "title": "Завдання:",
+            "executor": "Виконавець:",
+            "administrator": "Адміністратор:"
+        }
+        
+        for field, label_text in input_fields.items():
+            ttk.Label(frame, text=label_text).grid(row=row_counter, column=0, sticky="w", pady=2)
+            entry = ttk.Entry(frame, width=40)
+            entry.grid(row=row_counter, column=1, padx=5, pady=2, sticky="ew")
+            self.entries[field] = entry
+            row_counter += 1
+
+        ttk.Separator(frame, orient='horizontal').grid(row=row_counter, columnspan=2, pady=10, sticky="ew")
+        row_counter += 1
+        
+        ttk.Label(frame, text="Термін виконання:").grid(row=row_counter, column=0, sticky="w")
+        
+        date_frame = ttk.Frame(frame)
+        date_frame.grid(row=row_counter, column=1, sticky="ew", pady=2)
+        row_counter += 1
+        
+        now = datetime.now()
+        
+        years = [str(y) for y in range(now.year, now.year + 5)]
+        self.year_var = tk.StringVar(value=str(now.year))
+        ttk.Label(date_frame, text="Рік:").pack(side=tk.LEFT, padx=2)
+        ttk.Combobox(date_frame, textvariable=self.year_var, values=years, width=5, state="readonly").pack(side=tk.LEFT, padx=5)
+
+        month_names = list(calendar.month_name)[1:]
+        self.month_var = tk.StringVar(value=month_names[now.month - 1])
+        ttk.Label(date_frame, text="Місяць:").pack(side=tk.LEFT, padx=2)
+        ttk.Combobox(date_frame, textvariable=self.month_var, values=month_names, width=10, state="readonly").pack(side=tk.LEFT, padx=5)
+
+        self.day_var = tk.StringVar(value=str(now.day))
+        ttk.Label(date_frame, text="День:").pack(side=tk.LEFT, padx=2)
+        self.day_spinbox = ttk.Spinbox(date_frame, from_=1, to=31, textvariable=self.day_var, width=3, wrap=True)
+        self.day_spinbox.pack(side=tk.LEFT, padx=5)
+        
+        time_frame = ttk.Frame(frame)
+        time_frame.grid(row=row_counter, column=1, sticky="ew", pady=2)
+        row_counter += 1
+        
+        self.hour_var = tk.StringVar(value=now.strftime("%H"))
+        self.minute_var = tk.StringVar(value=now.strftime("%M"))
+        
+        ttk.Label(time_frame, text="Година:").pack(side=tk.LEFT, padx=2)
+        self.hour_spinbox = ttk.Spinbox(time_frame, from_=0, to=23, textvariable=self.hour_var, width=3, wrap=True)
+        self.hour_spinbox.pack(side=tk.LEFT, padx=5)
+        
+        ttk.Label(time_frame, text="Хвилина:").pack(side=tk.LEFT, padx=2)
+        self.minute_spinbox = ttk.Spinbox(time_frame, from_=0, to=59, textvariable=self.minute_var, width=3, wrap=True)
+        self.minute_spinbox.pack(side=tk.LEFT, padx=5)
+
+        add_btn = ttk.Button(frame, text="Зберегти Завдання", command=self.save_task)
+        add_btn.grid(row=row_counter + 1, columnspan=2, pady=15, sticky="ew")
+
+    def save_task(self):
+        title = self.entries["title"].get().strip()
+        executor = self.entries["executor"].get().strip()
+        administrator = self.entries["administrator"].get().strip()
+
+        if not title:
+            messagebox.showerror("Помилка вводу", "Поле 'Завдання' не може бути порожнім.", parent=self)
+            return
+
+        try:
+            year = int(self.year_var.get())
+            month_name = self.month_var.get()
+            month = list(calendar.month_name).index(month_name)
+            day = int(self.day_var.get())
+            hour = int(self.hour_var.get())
+            minute = int(self.minute_var.get())
+        except ValueError:
+             messagebox.showerror("Помилка даних", "Всі поля дати та часу повинні бути числовими.", parent=self)
+             return
+
+        if not (0 <= hour <= 23) or not (0 <= minute <= 59):
+            messagebox.showerror("Помилка часу", "Година має бути в діапазоні 00-23, Хвилина 00-59.", parent=self)
+            return
+
+        try:
+            datetime(year, month, day)
+        except ValueError:
+            messagebox.showerror("Помилка дати", f"День {day} не існує в місяці '{month_name}' {year}.", parent=self)
+            return
+
+        try:
+            deadline_date = f"{year}-{month:02d}-{day:02d}"
+            time_due = f"{hour:02d}:{minute:02d}"
+
+            self.db.insert_task(title, deadline_date, time_due, executor, administrator)
+            messagebox.showinfo("Успіх", "Завдання успішно додано.", parent=self)
+            
+            self.parent_app.load_tasks()
+            self.destroy()
+            
+        except Exception as e:
+            messagebox.showerror("Помилка БД", f"Не вдалося додати завдання: {e}", parent=self)
+
+# --------------------------------------------------------------------
+
+# ====================================================================
+# 3. КЛАС EditTaskWindow
+# ====================================================================
+
+class EditTaskWindow(tk.Toplevel):
+    def __init__(self, master, db_instance, parent_app, task_data):
+        super().__init__(master)
+        self.db = db_instance
+        self.parent_app = parent_app
+        self.task_data = task_data 
+        self.task_id = task_data[0]
+        self.title(f"✍️ Редагувати завдання #{self.task_id}")
+        self.geometry("450x380")
+        self.resizable(False, False)
+        self.grab_set()
+
+        self.setup_widgets()
+        self.load_data()
+        
+    def setup_widgets(self):
+        frame = ttk.Frame(self, padding="15")
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        self.entries = {}
+        row_counter = 0
+
+        input_fields = {
+            "title": "Завдання:",
+            "executor": "Виконавець:",
+            "administrator": "Адміністратор:"
+        }
+        
+        for field, label_text in input_fields.items():
+            ttk.Label(frame, text=label_text).grid(row=row_counter, column=0, sticky="w", pady=2)
+            entry = ttk.Entry(frame, width=40)
+            entry.grid(row=row_counter, column=1, padx=5, pady=2, sticky="ew")
+            self.entries[field] = entry
+            row_counter += 1
+            
+        date_frame = ttk.Frame(frame)
+        date_frame.grid(row=row_counter, column=1, sticky="ew", pady=2)
+        ttk.Label(frame, text="Дата (Р-М-Д):").grid(row=row_counter, column=0, sticky="w", pady=2)
+        row_counter += 1
+
+        self.deadline_var = tk.StringVar()
+        ttk.Entry(date_frame, textvariable=self.deadline_var, width=15).pack(side=tk.LEFT, padx=5)
+
+        time_frame = ttk.Frame(frame)
+        time_frame.grid(row=row_counter, column=1, sticky="ew", pady=2)
+        ttk.Label(frame, text="Час (ГГ:ХХ):").grid(row=row_counter, column=0, sticky="w", pady=2)
+        row_counter += 1
+        
+        self.time_due_var = tk.StringVar()
+        ttk.Entry(time_frame, textvariable=self.time_due_var, width=15).pack(side=tk.LEFT, padx=5)
+
+        ttk.Label(frame, text="Статус:").grid(row=row_counter, column=0, sticky="w", pady=5)
+        self.status_var = tk.StringVar()
+        status_combobox = ttk.Combobox(
+            frame, 
+            textvariable=self.status_var, 
+            values=["Нове", "В роботі", "Виконано", "Скасовано"], 
+            width=38,
+            state="readonly"
+        )
+        status_combobox.grid(row=row_counter, column=1, padx=5, pady=5, sticky="ew")
+        row_counter += 1
+
+        save_btn = ttk.Button(frame, text="Зберегти Зміни", command=self.save_changes)
+        save_btn.grid(row=row_counter + 1, columnspan=2, pady=15, sticky="ew")
+
+    def load_data(self):
+        self.entries["title"].insert(0, self.task_data[1])
+        self.entries["executor"].insert(0, self.task_data[4])
+        self.entries["administrator"].insert(0, self.task_data[5])
+        self.deadline_var.set(self.task_data[2])
+        self.time_due_var.set(self.task_data[3])
+        self.status_var.set(self.task_data[6])
+
+    def save_changes(self):
+        title = self.entries["title"].get().strip()
+        executor = self.entries["executor"].get().strip()
+        administrator = self.entries["administrator"].get().strip()
+        deadline = self.deadline_var.get().strip()
+        time_due = self.time_due_var.get().strip()
+        status = self.status_var.get()
+        
+        if not title:
+            messagebox.showerror("Помилка вводу", "Поле 'Завдання' не може бути порожнім.", parent=self)
+            return
+
+        if deadline:
+            try:
+                datetime.strptime(deadline, "%Y-%m-%d")
+            except ValueError:
+                messagebox.showerror("Помилка дати", "Невірний формат терміну. Використовуйте YYYY-MM-DD.", parent=self)
+                return
+
+        if time_due:
+            try:
+                datetime.strptime(time_due, "%H:%M")
+            except ValueError:
+                messagebox.showerror("Помилка часу", "Невірний формат часу. Використовуйте HH:MM (наприклад, 17:30).", parent=self)
+                return
+
+        try:
+            self.db.update_task(self.task_id, title, deadline, time_due, executor, administrator, status)
+            messagebox.showinfo("Успіх", "Завдання успішно оновлено.", parent=self)
+            
+            self.parent_app.load_tasks()
+            self.destroy()
+            
+        except Exception as e:
+            messagebox.showerror("Помилка БД", f"Не вдалося оновити завдання: {e}", parent=self)
+
+# --------------------------------------------------------------------
+
+# ====================================================================
+# 4. КЛАС TaskTrackerApp (З логікою перевірки дедлайнів)
+# ====================================================================
+class TaskTrackerApp:
+    def __init__(self, master):
+        self.db = Database()
+        self.master = master
+        master.title("Система Відстеження Завдань")
+        master.geometry("1000x550")
+        
+        style = ttk.Style()
+        style.theme_use('clam')
+        style.configure("Treeview.Heading", font=('Arial', 10, 'bold'))
+        
+        self.list_frame = ttk.Frame(master, padding="10")
+        self.list_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        self.setup_main_frame(master)
+        
+        self.setup_list_widgets() 
+        self.load_tasks()
+
+    def setup_main_frame(self, master):
+        control_frame = ttk.Frame(master, padding="10")
+        control_frame.pack(side=tk.TOP, fill=tk.X)
+        
+        ttk.Label(control_frame, text="Список поточних завдань:", font=('Arial', 12, 'bold')).pack(side=tk.LEFT, padx=5)
+
+        add_btn = ttk.Button(control_frame, text="➕ Додати Завдання", command=self.open_add_task_window)
+        add_btn.pack(side=tk.LEFT, padx=5)
+        
+        edit_btn = ttk.Button(control_frame, text="✏️ Редагувати", command=self.open_edit_task_window)
+        edit_btn.pack(side=tk.LEFT, padx=5)
+        
+        delete_btn = ttk.Button(control_frame, text="🗑️ Видалити", command=self.delete_selected_task)
+        delete_btn.pack(side=tk.LEFT, padx=5)
+
+
+    def setup_list_widgets(self):
+        columns = ("#1", "#2", "#3", "#4", "#5", "#6", "#7")
+        self.tree = ttk.Treeview(self.list_frame, columns=columns, show='headings')
+        
+        self.tree.heading("#1", text="ID")
+        self.tree.heading("#2", text="Завдання")
+        self.tree.heading("#3", text="Дата")
+        self.tree.heading("#4", text="Час")
+        self.tree.heading("#5", text="Виконавець")
+        self.tree.heading("#6", text="Адміністратор")
+        self.tree.heading("#7", text="Статус")
+        
+        self.tree.column("#1", width=30, stretch=tk.NO)
+        self.tree.column("#2", width=250)
+        self.tree.column("#7", width=80, stretch=tk.NO)
+        
+        scrollbar = ttk.Scrollbar(self.list_frame, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        
+        self.tree.pack(fill=tk.BOTH, expand=True, side=tk.LEFT)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+    def get_selected_task_data(self):
+        selected_item = self.tree.focus()
+        if not selected_item:
+            messagebox.showerror("Помилка", "Будь ласка, виберіть завдання зі списку для виконання дії.")
+            return None
+            
+        return self.tree.item(selected_item, 'values')
+
+    def open_add_task_window(self):
+        AddTaskWindow(self.master, self.db, self)
+
+    def open_edit_task_window(self):
+        task_data = self.get_selected_task_data()
+        if task_data is None:
+            return
+            
+        EditTaskWindow(self.master, self.db, self, task_data)
+        
+    def delete_selected_task(self):
+        task_data = self.get_selected_task_data()
+        if task_data is None:
+            return
+            
+        task_id = int(task_data[0])
+        task_title = task_data[1]
+
+        confirm = messagebox.askyesno(
+            "Підтвердження видалення",
+            f"Ви впевнені, що хочете видалити завдання #{task_id}: {task_title}?",
+            icon='warning'
+        )
+        
+        if confirm:
+            try:
+                self.db.delete_task(task_id)
+                self.load_tasks()
+                messagebox.showinfo("Успіх", "Завдання успішно видалено.")
+            except Exception as e:
+                messagebox.showerror("Помилка БД", f"Не вдалося видалити завдання: {e}")
+
+    def load_tasks(self):
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+            
+        tasks = self.db.fetch_tasks()
+        now = datetime.now()
+        overdue_tasks = []
+
+        for task in tasks:
+            self.tree.insert('', tk.END, values=task)
+
+            # Перевірка дедлайну
+            task_id, title, deadline_str, time_due_str, _, _, status = task
+            
+            # Якщо є дата і час, і статус не виконано/скасовано
+            if deadline_str and time_due_str and status not in ["Виконано", "Скасовано"]:
+                try:
+                    # Формуємо об'єкт datetime з рядків
+                    deadline_dt = datetime.strptime(f"{deadline_str} {time_due_str}", "%Y-%m-%d %H:%M")
+                    
+                    # Якщо дедлайн минув
+                    if deadline_dt < now:
+                        overdue_tasks.append(f"#{task_id} {title} (Термін: {deadline_dt.strftime('%d.%m.%Y %H:%M')})")
+                        
+                except ValueError:
+                    # Ігноруємо завдання з невірним форматом дати/часу
+                    pass
+        
+        # Виведення одного попередження для всіх прострочених завдань
+        if overdue_tasks:
+            alert_message = "Наступні завдання прострочені. Будь ласка, оновіть їхній статус або термін виконання:\n\n" + "\n".join(overdue_tasks)
+            messagebox.showwarning("⚠️ УВАГА: Прострочені Завдання", alert_message)
+
+# --------------------------------------------------------------------
+
+# ====================================================================
+# 5. ЗАПУСК ПРОГРАМИ
+# ====================================================================
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = TaskTrackerApp(root)
+    root.protocol("WM_DELETE_WINDOW", lambda: [app.db.close(), root.destroy()]) 
+    root.mainloop()
